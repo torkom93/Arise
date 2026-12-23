@@ -21,7 +21,7 @@ const dir=await mkdtemp(join(root,'.simulation-test-'));
 let source=await readFile(join(root,'src/main.ts'),'utf8');
 source=source.replace("import './style.css';",'').replace("from './content'","from './content.mjs'").replace("from './art'","from './art.mjs'").replace("from './professions'","from './professions.mjs'").replace("from './defences'","from './defences.mjs'").replace(/Engine, Scene,/, 'NullEngine, Scene,').replace("from '@babylonjs/core'",`from '${import.meta.resolve('@babylonjs/core')}'`).replace(/const engine = new Engine\(canvas, true, \{ preserveDrawingBuffer: false, stencil: true \}\);/,"const engine = new NullEngine({renderWidth:800,renderHeight:600,textureSize:512,deterministicLockstep:true,lockstepMaxSteps:4});");
 source=source.slice(0,source.indexOf('engine.runRenderLoop('));
-source+=`\nexport {loadRegion,createStructure,createTroop,placementProblem,trainTroop,cancelTraining,upgradeHall,upgradeBuilding,startResearch,trade,updateProduction,updateEconomy,updateUnit,order,startBuilding,tryPlaceBuilding,damage,missionState,selectEntity,first,entities,scene,engine,createRawResource,createEnemy,toggleGate,moveToward,autoCombat,solidBarrier,barrierShape,startCraft,updateCrafting,cancelCraft,useCraftedItem,acceptQuest,questProgress,turnInQuest,showVinnie,showProfessions,showJournal,closeModal,tree,ground};\nexport const inspect=()=>({wood,stone,food,hallLevel,region,research:{...research},guardsTrained,gameEnded,materials:{...materials},professions:{...professions},quests:structuredClone(quests),activeCraft:activeCraft?{...activeCraft}:null,crafted:{...crafted},gathered:{...gathered}});\nexport function fund(w=10000,s=10000,f=10000){wood=w;stone=s;food=f;}
+source+=`\nexport {saveCheckpoint,resumeCheckpoint,snapshot,loadRegion,createStructure,createTroop,placementProblem,trainTroop,cancelTraining,upgradeHall,upgradeBuilding,startResearch,trade,updateProduction,updateEconomy,updateUnit,order,startBuilding,tryPlaceBuilding,damage,missionState,selectEntity,first,entities,scene,engine,createRawResource,createEnemy,toggleGate,moveToward,autoCombat,solidBarrier,barrierShape,startCraft,updateCrafting,cancelCraft,useCraftedItem,acceptQuest,questProgress,turnInQuest,showVinnie,showProfessions,showJournal,closeModal,tree,ground};\nexport const inspect=()=>({wood,stone,food,hallLevel,region,research:{...research},guardsTrained,gameEnded,materials:{...materials},professions:{...professions},quests:structuredClone(quests),activeCraft:activeCraft?{...activeCraft}:null,crafted:{...crafted},gathered:{...gathered}});\nexport function fund(w=10000,s=10000,f=10000){wood=w;stone=s;food=f;}
 export function stock(data){Object.assign(materials,data);}
 export function skill(key,xp){professions[key]=xp;}
 export function rotate(angle){buildRotation=angle;}\n`;
@@ -32,7 +32,7 @@ let game;
 try{game=await import(pathToFileURL(join(dir,'main.mjs')));}catch(e){await rm(dir,{recursive:true,force:true});throw e;}
 function fresh(id=1){game.loadRegion(id,true);game.fund();}
 test('all ten regions initialize a complete mission and coastal terrain',()=>{
- for(let id=1;id<=10;id++){fresh(id);const state=game.inspect();assert.equal(state.region.id,id);assert.ok(game.first('hero'));assert.ok(game.first('base'));assert.ok(game.first('rift'));assert.equal(game.first('rift').maxHp,state.region.riftHP);assert.equal(game.missionState().length,4);assert.equal(game.missionState().filter(o=>o.done).length,0);}
+ for(let id=1;id<=10;id++){fresh(id);const state=game.inspect();assert.equal(state.region.id,id);assert.ok(game.first('hero'));assert.ok(game.first('base'));assert.ok(game.first('rift'));assert.equal(game.first('rift').maxHp,state.region.riftHP);assert.equal(game.missionState().length,id===1?2:4);assert.equal(game.missionState().filter(o=>o.done).length,0);}
 });
 test('hall upgrades consume once, take time and gate Market Place',()=>{
  fresh();const pos=game.first('base').root.position.clone();pos.set(-16,0,-3);
@@ -85,17 +85,18 @@ test('land units reject water orders and boats reject land orders',()=>{
  target.set(10,0,26);game.order(boat,undefined,target);game.updateUnit(boat,1);assert.ok(boat.root.position.x>-10);assert.ok(boat.root.position.z>=22);
 });
 test('monks heal troops and siege units damage structures more than infantry',()=>{
- fresh();const guard=game.createTroop('guard',-15,0);guard.hp=50;const monk=game.createTroop('monk',-14,0);game.updateUnit(monk,.1);assert.equal(guard.hp,62);game.updateUnit(monk,.1);assert.equal(guard.hp,62);
+ fresh(2);const guard=game.createTroop('guard',-15,0);guard.hp=50;const monk=game.createTroop('monk',-14,0);game.updateUnit(monk,.1);assert.equal(guard.hp,62);game.updateUnit(monk,.1);assert.equal(guard.hp,62);
  // The rift shield must be broken by recruitment before siege damage can apply.
  const b=game.createStructure('barracks',-14,-5);game.trainTroop(b,'guard');game.trainTroop(b,'guard');game.updateProduction(8);game.updateProduction(8);
  const ram=game.createTroop('ram',10,8);const rift=game.first('rift');const hp=rift.hp;game.damage(rift,24,ram);assert.equal(rift.hp,hp-72);
 });
-test('all ten region configurations can complete the actual four-objective victory flow',()=>{
+test('all ten region configurations can complete the region victory flow',()=>{
  for(let id=1;id<=10;id++){
   fresh(id);const workers=game.first('workers');
   for(const [kind,seconds] of [['wood',6],['stone',4]]){const deposit=game.first(kind);workers.root.position.copyFrom(deposit.root.position);workers.targetId=deposit.id;game.updateUnit(workers,seconds);}
   game.startBuilding('barracks');const site=workers.root.position.clone();site.set(-16,0,-3);game.tryPlaceBuilding(site);const barracks=game.first('barracks');assert.ok(barracks);game.updateProduction(14);
   game.trainTroop(barracks,'guard');game.trainTroop(barracks,'guard');game.updateProduction(8);game.updateProduction(8);
+  if(id===1)game.damage(game.first('source'),5000,game.first('guard'));
   game.damage(game.first('rift'),5000,game.first('guard'));assert.equal(game.inspect().gameEnded,true,`region ${id}`);assert.ok(game.missionState().every(o=>o.done),`region ${id}`);
  }
 });
@@ -166,4 +167,42 @@ test('terrain texture, shallow relief and tree picking survive region reload',()
  const wood=game.first('wood');const meshes=wood.root.getChildMeshes().filter(m=>m.isPickable);assert.ok(meshes.length>0);assert.ok(meshes.every(m=>m.metadata.entityId===wood.id));
  const texture=terrain.material.diffuseTexture;game.loadRegion(2,true);assert.notEqual(terrain.material.diffuseTexture,texture);game.loadRegion(1,true);assert.equal(terrain.material.diffuseTexture,texture);
  assert.ok(game.scene.meshes.filter(m=>m.metadata?.decoration).every(m=>!m.isPickable));
+});
+
+
+test('Level 1 crosses via road or repaired bridge and withstands a checkpoint mid-repair',()=>{
+ for(const bridge of [false,true]){
+  fresh();
+  let hero=game.first('hero'),workers=game.first('workers');
+  if(bridge){
+    hero.root.position.set(2,0,15);game.updateUnit(hero,.05);game.selectEntity(workers);
+    const repair=elements.get('action-group').children.find(b=>b.innerHTML.includes('Repair crossing'));
+    assert.ok(repair);repair.events.click();
+    workers.root.position.set(2,0,15);game.updateUnit(workers,3);
+    game.stock({clay:30,rock:20});game.startCraft('bricks');
+    const b=game.createStructure('barracks',-14,-5);game.trainTroop(b,'guard');
+    game.updateProduction(2);game.updateCrafting(1);
+    const before=JSON.parse(JSON.stringify(game.snapshot()));
+    game.saveCheckpoint();game.loadRegion(3,false);game.resumeCheckpoint();
+    assert.deepEqual(JSON.parse(JSON.stringify(game.snapshot())),before);
+    hero=game.first('hero');workers=game.first('workers');game.updateUnit(workers,5);
+    assert.equal(game.snapshot().repaired,true);
+  }else{
+    const barracks=game.createStructure('barracks',-14,-5);
+    for(let i=0;i<2;i++){game.trainTroop(barracks,'guard');game.updateProduction(8);}
+  }
+  const rift=game.first('rift'),source=game.first('source');
+  game.damage(rift,1000,hero);assert.equal(rift.hp,rift.maxHp);
+  game.order(hero,source,source.root.position);
+  let crossed=false;
+  for(let i=0;i<2000&&game.first('source');i++){
+    game.updateUnit(hero,.05);
+    const {x,z}=hero.root.position;
+    if(Math.abs(x-10)<3){assert.ok(Math.abs(z-(bridge?15:-12))<=2);crossed=true;}
+  }
+  assert.ok(crossed);assert.equal(game.first('source'),undefined);
+  game.order(hero,rift,rift.root.position);
+  for(let i=0;i<3000&&!game.inspect().gameEnded;i++)game.updateUnit(hero,.05);
+  assert.equal(game.inspect().gameEnded,true);
+ }
 });

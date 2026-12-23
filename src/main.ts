@@ -9,7 +9,7 @@ import {
   PointerEventTypes, AbstractMesh, Matrix
 } from '@babylonjs/core';
 
-type Kind = ResourceKind | 'vinnie' | 'hero' | 'workers' | 'enemy' | 'wood' | 'stone' | 'base' | 'rift' | BuildingKind | TroopKind;
+type Kind = 'source' | ResourceKind | 'vinnie' | 'hero' | 'workers' | 'enemy' | 'wood' | 'stone' | 'base' | 'rift' | BuildingKind | TroopKind;
 type Team = 'ally' | 'enemy' | 'neutral';
 type BuildKind = BuildingKind;
 type OrderMode = 'move' | 'gather' | 'attack' | null;
@@ -75,6 +75,7 @@ const entities = new Map<string,Entity>();
 const projectiles: Projectile[] = [];
 const mats = new Map<string,StandardMaterial>();
 let nextId = 0;
+let restoringId:string|undefined;
 let gameStarted = false, paused = false, gameEnded = false;
 let selectedId: string | null = 'hero';
 let buildMode: BuildKind | null = null, orderMode: OrderMode = null;
@@ -179,7 +180,7 @@ function defaultArmor(kind:Kind){
  return values[kind]??0;
 }
 function newEntity(kind:Kind,team:Team,x:number,z:number,options:Partial<Pick<Entity,'hp'|'speed'|'damage'|'range'|'cooldown'|'amount'|'armor'|'level'|'sight'>>={}):Entity {
-  const id = kind + '-' + (++nextId);
+  const id = restoringId ?? kind + '-' + (++nextId);
   const root=new TransformNode(id,scene);
   root.position.set(x,0,z);
   const hp=options.hp ?? 100;
@@ -342,6 +343,32 @@ ground.isPickable=true;
 ground.receiveShadows=true;
 ground.metadata={terrain:true};
 // Procedural visual detail. Decorative meshes are never pickable, so RTS commands hit the ground beneath.
+const camp=v3(2,15);
+const riverX=10, roadZ=-12, bridgeZ=15;
+let discovered=false, repaired=false, repairing=false, repairTime=0;
+let bridgeDeck:Mesh|undefined, shieldBeam:Mesh|undefined;
+function createSource(){
+  const e=newEntity('source','enemy',18,16,{hp:120});
+  cylinder(e.root,0,2,0,2.5,4,M.riftCore,true,.4);
+  selectionRing(e,4);
+  return e;
+}
+function createCrossings(){
+  createSource();
+  shieldBeam=box(undefined,24.5,2,15,13.2,.15,.15,M.riftCore);
+  shieldBeam.rotation.y=Math.atan2(2,13);
+  box(undefined,riverX,.32,0,6,.28,68,material('vale river','#306b77'));
+  box(undefined,riverX,.55,roadZ,7,.28,5,M.sandstone);
+  bridgeDeck=box(undefined,riverX,.55,bridgeZ,7,.28,5,M.bark);
+  bridgeDeck.setEnabled(false);
+  for(const x of [6.5,13.5])box(undefined,x,.65,bridgeZ,1,.9,5,M.bark);
+  cylinder(undefined,camp.x,.85,bridgeZ,1.4,1.6,M.goldGlow,false,0);
+  for(const z of [13,17]){const root=new TransformNode('camp visitor',scene);unitPart(root,2,z,'workers');}
+}
+function riverWater(x:number,z:number){
+  return region.id===1&&Math.abs(x-riverX)<3&&Math.abs(z-roadZ)>2&&!(repaired&&Math.abs(z-bridgeZ)<=2);
+}
+function shielded(){return region.id===1?Boolean(first('source')):guardsTrained<2;}
 function decorateWorld() {
   art.terrain(ground,region);
   art.scatter(region);
@@ -381,11 +408,11 @@ function feedback(message:string,tag='FIELD REPORT') {
   while(outer.childElementCount>3)outer.firstElementChild?.remove();
 }
 const displayNames:Record<Kind,string>={
- vinnie:'Vinnie Jonas',rock:'STEIN',iron:'JERNMALM',clay:'LEIRE',herbs:'URTER',hero:'THE WARDEN',workers:'PATHFINDERS',enemy:'CORRUPTED RAIDER',wood:'ANCIENT TIMBER',stone:'AETHER CRYSTALS',base:'TOWN HALL',rift:'CORRUPTION RIFT',
+ source:'SHIELD SOURCE',vinnie:'Vinnie Jonas',rock:'STEIN',iron:'JERNMALM',clay:'LEIRE',herbs:'URTER',hero:'THE WARDEN',workers:'PATHFINDERS',enemy:'CORRUPTED RAIDER',wood:'ANCIENT TIMBER',stone:'AETHER CRYSTALS',base:'TOWN HALL',rift:'CORRUPTION RIFT',
  ...Object.fromEntries(Object.entries(BUILDINGS).map(([k,d])=>[k,d.name.toUpperCase()])),
  ...Object.fromEntries(Object.entries(TROOPS).map(([k,d])=>[k,d.name.toUpperCase()]))
 } as Record<Kind,string>;
-const displayIcons:Record<Kind,string>={vinnie:'☏',rock:'⬡',iron:'⛏',clay:'▰',herbs:'✿',hero:'♞',workers:'⚒',enemy:'☠',wood:'▥',stone:'◆',base:'⌂',rift:'◈',
+const displayIcons:Record<Kind,string>={source:'◆',vinnie:'☏',rock:'⬡',iron:'⛏',clay:'▰',herbs:'✿',hero:'♞',workers:'⚒',enemy:'☠',wood:'▥',stone:'◆',base:'⌂',rift:'◈',
  ...Object.fromEntries(Object.entries(BUILDINGS).map(([k,d])=>[k,d.icon])),
  ...Object.fromEntries(Object.entries(TROOPS).map(([k,d])=>[k,d.icon]))
 } as Record<Kind,string>;
@@ -406,8 +433,9 @@ function updateSelectedInfo() {
   if(e.kind==='hero')extra=`Frontline hero • ${Math.ceil(e.hp)}/${e.maxHp} HP`;
   else if(e.kind==='workers') extra=`Worker squad ×3 • ${Math.ceil(e.hp)}/${e.maxHp} HP`;
   else if(isResourceKind(e.kind))extra=`${Math.ceil(e.amount??0)} resources remaining`;
-  else if(e.kind==='rift') extra=guardsTrained<2?'Shielded • recruit 2 guards':`${Math.ceil(e.hp)} / ${e.maxHp} HP`;
+  else if(e.kind==='rift') extra=shielded()?(region.id===1?'Shielded • destroy the violet source':'Shielded • recruit 2 guards'):`${Math.ceil(e.hp)} / ${e.maxHp} HP`;
   else extra=`${Math.ceil(e.hp)} / ${e.maxHp} HP`;
+  if(e.kind==='workers'&&repairing)extra+=` · Crossing repair: ${Math.ceil(8-repairTime)}s on site`;
   if(e.kind==='base')extra+=` · Rådhusnivå ${hallLevel}/3`;
   if(e.construction)extra+=` · Bygges ${Math.ceil(e.construction.remaining)}s`;
   if(e.upgrading)extra+=` · Oppgraderer ${Math.ceil(e.upgrading.remaining)}s`;
@@ -434,6 +462,10 @@ function renderActions(){
  else if(e.upgrading||e.researching){actions.push({icon:'◷',name:'Arbeider…',key:'',cost:'Se fremdrift',disabled:true,fire:()=>{}});}
  else if(e.kind==='vinnie'){actions.push({icon:'☏',name:'Snakk med Vinnie',key:'',fire:showVinnie});}
  else if(e.kind==='workers'){
+   if(discovered&&!repaired&&!repairing)actions.push({icon:'⚒',name:'Repair crossing',key:'',cost:'60 timber · 8s on site',fire:()=>{
+     if(wood<60){feedback('The crossing needs 60 timber.');return;}
+     wood-=60;repairing=true;e.targetId=undefined;e.moveTarget=undefined;renderActions();renderHUD();
+   }});
    actions.push({icon:'▥',name:'Harvest',key:'G',fire:()=>setOrderMode('gather')});
    actions.push({icon:'⌂',name:'Byggemeny',key:'B',cost:'Alle bygninger',fire:showBuildMenu});
    actions.push({icon:'➤',name:'Move',key:'M',fire:()=>setOrderMode('move')});
@@ -449,7 +481,11 @@ function renderActions(){
    }
    if(e.kind==='market'){
      actions.push({icon:'◆',name:'Kjøp aether',key:'',cost:'100 ▥ → 60 ◆',fire:()=>trade('wood')});
-     actions.push({icon:'▥',name:'Kjøp tømmer',key:'',cost:'100 ◆ → 60 ▥',fire:()=>trade('stone')});
+     if(discovered&&!repaired&&!repairing)actions.push({icon:'⚒',name:'Repair crossing',key:'',cost:'60 timber · 8s on site',fire:()=>{
+     if(wood<60){feedback('The crossing needs 60 timber.');return;}
+     wood-=60;repairing=true;e.targetId=undefined;e.moveTarget=undefined;renderActions();renderHUD();
+   }});
+   actions.push({icon:'▥',name:'Kjøp tømmer',key:'',cost:'100 ◆ → 60 ▥',fire:()=>trade('stone')});
    }
    if(e.kind==='gate')actions.push({icon:'Π',name:e.gateOpen?'Lukk port':'Åpne port',key:'',fire:()=>toggleGate(e)});
    if(e.queue?.length)actions.push({icon:'✕',name:'Avbryt siste',key:'',cost:'Full refusjon',fire:()=>cancelTraining(e)});
@@ -497,9 +533,10 @@ function hasFunds(c:Cost){return canAfford({wood,stone,food,materials},c);}
 function pay(c:Cost){wood-=c.wood;stone-=c.stone;food-=c.food??0;for(const [key,n] of Object.entries(c.materials??{}))materials[key]=(materials[key]??0)-n;}
 function refund(c:Cost,factor=1){wood+=c.wood*factor;stone+=c.stone*factor;food+=(c.food??0)*factor;for(const [key,n] of Object.entries(c.materials??{}))materials[key]=(materials[key]??0)+n*factor;}
 function ready(e:Entity){return !e.construction&&!e.upgrading;}
-function isWater(x:number,z:number){return region.coastal&&z>=22;}
+function isWater(x:number,z:number){return riverWater(x,z)||(region.coastal&&z>=22);}
 function placementProblem(kind:BuildKind,p:Vector3):string|null{
  const lock=buildingLock(kind,hallLevel,region.coastal);if(lock)return lock;
+ if(region.id===1&&(Math.abs(p.x-riverX)<6||planarDistance(p,camp)<4||planarDistance(p,v3(18,16))<4))return 'Keep the river banks and crossing clear.';
  if(BUILDINGS[kind].upgradeOnly)return 'Denne bygningen må oppgraderes fra forgjengeren.';
  if(Math.abs(p.x)>40||Math.abs(p.z)>29)return 'For nær kartkanten.';
  if(planarDistance(p,basePos)>42)return 'Bygg innenfor bosetningsradiusen.';
@@ -629,8 +666,23 @@ function moveToward(e:Entity,p:Vector3,dt:number,stopRadius=0):boolean {
   const naval=isTroopKind(e.kind)&&!!TROOPS[e.kind].naval;
   // Shoreline is impassable for land units and boats remain in the water band.
   p=p.clone();p.x=clamp(p.x,-42,42);p.z=clamp(p.z,naval?23:-30,naval?30:region.coastal?20:30);
+  // Approach a crossing on our bank before moving across. The wall and gate
+  // collision logic below still handles every step, including on the approaches.
+  const destination=p;
+  if(region.id===1&&!naval){
+    const pos=e.root.position, side=Math.sign(pos.x-riverX), other=Math.sign(p.x-riverX);
+    const inside=Math.abs(pos.x-riverX)<3;
+    if(inside || side!==other){
+      const via=(z:number)=>Math.abs(pos.z-z)+Math.abs(p.z-z);
+      const z=inside?(Math.abs(pos.z-bridgeZ)<3&&repaired?bridgeZ:roadZ):
+        repaired&&via(bridgeZ)<via(roadZ)?bridgeZ:roadZ;
+      if(!inside&&Math.abs(pos.z-z)>.15)p=v3(riverX+side*4,z);
+      else if(Math.abs(p.x-riverX)>3)p=v3(riverX+other*3.5,z);
+      if(p!==destination)stopRadius=0;
+    }
+  }
   const dist=planarDistance(e.root.position,p);
-  if(dist<=stopRadius+.07)return true;
+  if(dist<=stopRadius+.07)return p===destination;
   const step=Math.min(Math.max(0,dist-stopRadius),e.speed*dt);
   const dx=(p.x-e.root.position.x)/dist,dz=(p.z-e.root.position.z)/dist;
   let nx=clamp(e.root.position.x+dx*step,-43,43),nz=clamp(e.root.position.z+dz*step,-31,31);
@@ -644,13 +696,15 @@ function moveToward(e:Entity,p:Vector3,dt:number,stopRadius=0):boolean {
     nx=e.root.position.x+sign*c*step;nz=e.root.position.z-sign*sn*step;
     if([...entities.values()].some(t=>solidBarrier(t)&&crossesBarrier(e.root.position.x,e.root.position.z,nx,nz,barrierShape(t))))return false;
   }else e.blockedBy=undefined;
+  if(riverWater(nx,nz))return false;
   e.root.position.x=clamp(nx,-43,43);e.root.position.z=clamp(nz,-31,31);
   // Turn the unit towards its destination; Babylon's forward axis is Z.
   e.root.rotation.y=Math.atan2(dx,dz);
-  return planarDistance(e.root.position,p)<=stopRadius+.07;
+  return p===destination&&planarDistance(e.root.position,p)<=stopRadius+.07;
 }
 function order(e:Entity,target:Entity|undefined,point:Vector3|undefined){
   if(e.speed<=0)return;
+  if(e.kind==='workers'&&repairing){feedback('Workers are repairing the crossing.');return;}
   if(point&&isWater(point.x,point.z)!==(isTroopKind(e.kind)&&!!TROOPS[e.kind].naval)&&!target){feedback('Denne enheten kan ikke bevege seg på valgt terreng.');return;}
   e.targetId=undefined;e.moveTarget=undefined;e.blockedBy=undefined;
   if(target){
@@ -668,8 +722,8 @@ function order(e:Entity,target:Entity|undefined,point:Vector3|undefined){
   cancelMode();
 }
 function damage(target:Entity,amount:number,attacker?:Entity){
-  if(target.kind==='rift'&&guardsTrained<2){
-    if(gameTime-lastShieldToast>6){feedback('The rift is shielded. Construct a Barracks and train 2 Royal Guards.','SEALED RIFT');lastShieldToast=gameTime;}
+  if(target.kind==='rift'&&shielded()){
+    if(gameTime-lastShieldToast>6){feedback(region.id===1?'Destroy the violet source across the river.':'The rift is shielded. Construct a Barracks and train 2 Royal Guards.','SEALED RIFT');lastShieldToast=gameTime;}
     return;
   }
   if(attacker&&isTroopKind(attacker.kind)){if(research.arms)amount*=1.2;if(target.kind==='base'||target.kind==='rift'||isBuildingKind(target.kind))amount*=TROOPS[attacker.kind].structureBonus??1;}
@@ -685,6 +739,7 @@ function destroyEntity(e:Entity){
   if(e.team==='ally'&&(isTroopKind(kind)||kind==='workers'))unitsLost++;
   entities.delete(e.id);e.root.dispose(false,false);
   if(killedSelected){selectedId=null;selectEntity(first('hero')??first('guard')??first('workers')??first('base'));}
+  if(kind==='source'){shieldBeam?.setEnabled(false);feedback('Shield down. Attack the Rift.');}
   if(kind==='rift'){renderObjectives();checkVictory();return;}
   if(kind==='hero'||kind==='base'){loseGame(kind==='hero'?'The Warden has fallen.':'The Command Hearth has been destroyed.');return;}
   if(kind==='workers')feedback('Your Pathfinder squad has been defeated.','UNIT LOST');
@@ -707,6 +762,14 @@ function updateProjectiles(dt:number) {
   }
 }
 function updateUnit(e:Entity,dt:number) {
+  if(region.id===1&&e.kind==='hero'&&!discovered&&planarDistance(e.root.position,camp)<7){
+    discovered=true;feedback('Your Workers can repair the northern bridge for 60 timber.','RIVER CAMP');renderActions();
+  }
+  if(e.kind==='workers'&&repairing){
+    if(moveToward(e,camp,dt,2))repairTime+=dt;
+    if(repairTime>=8){repairing=false;repaired=true;bridgeDeck?.setEnabled(true);feedback('North crossing open.');renderActions();}
+    return;
+  }
   if(e.kind==='hero'&&alive(e.targetId)?.kind==='vinnie'){
     const npc=alive(e.targetId)!;if(moveToward(e,npc.root.position,dt,5)){e.targetId=undefined;showVinnie();}return;
   }
@@ -849,6 +912,10 @@ function updateGame(dt:number){
   if(minimapClock>.15){minimapClock=0;drawMinimap();}
 }
 function missionState(){
+  if(region.id===1)return [
+    {title:'Break the shield source',detail:discovered?'Repair the north bridge or take the southern road':'Scout the northern camp or take the southern road',done:!first('source')},
+    {title:'Destroy the Corruption Rift',detail:shielded()?'Violet source active':'Shield down',done:!first('rift')}
+  ];
   return [
     {title:'Supply the expedition',detail:`Timber ${Math.floor(gatheredWood)}/80  ·  Aether ${Math.floor(gatheredStone)}/50`,done:gatheredWood>=80&&gatheredStone>=50},
     {title:'Establish a barracks',detail:'Construct a training hall',done:objectiveBarracks},
@@ -859,9 +926,9 @@ function missionState(){
 function renderObjectives() {
   const objectives=missionState();
   const completed=objectives.filter(o=>o.done).length;
-  $('objective-number').textContent=`${completed} / 4 OBJECTIVES`;
-  $('objective-percent').textContent=`${completed*25}%`;
-  $('mission-progress-fill').style.width=(completed*25)+'%';
+  $('objective-number').textContent=`${completed} / ${objectives.length} OBJECTIVES`;
+  $('objective-percent').textContent=`${completed*100/objectives.length}%`;
+  $('mission-progress-fill').style.width=(completed*100/objectives.length)+'%';
   $('objective-list').innerHTML=objectives.map((o,i)=>`<div class="objective-item ${o.done?'done':''}"><span class="objective-checkbox">${o.done?'✓':''}</span><span class="objective-copy"><strong>${String(i+1).padStart(2,'0')}. ${o.title}</strong><small>${o.detail}</small></span></div>`).join('');
 }
 function renderHUD() {
@@ -889,7 +956,7 @@ function checkVictory(){
     const actions=[{label:'SPILL REGIONEN IGJEN',run:()=>loadRegion(region.id,true)},{label:'REGIONKART',run:showRegions}];
     if(region.id<10)actions.unshift({label:'NESTE REGION',run:()=>loadRegion(region.id+1,true)});
     openModal('REGION SIKRET',region.name.toUpperCase(),
-      `<p>Riften er ødelagt og alle fire mål er fullført.</p><p>Tid: ${Math.floor(gameTime/60)}m ${Math.floor(gameTime%60)}s · Tropper tapt: ${unitsLost}<br>Tømmer samlet: ${Math.floor(gatheredWood)} · Aether samlet: ${Math.floor(gatheredStone)}</p><p>Helten, hæren, bygninger og råvarer starter på nytt i neste region i denne versjonen.</p>`,actions);
+      `<p>Riften er ødelagt og alle mål er fullført.</p><p>Tid: ${Math.floor(gameTime/60)}m ${Math.floor(gameTime%60)}s · Tropper tapt: ${unitsLost}<br>Tømmer samlet: ${Math.floor(gatheredWood)} · Aether samlet: ${Math.floor(gatheredStone)}</p><p>Helten, hæren, bygninger og råvarer starter på nytt i neste region i denne versjonen.</p>`,actions);
   }
 }
 function loseGame(cause:string){
@@ -921,18 +988,93 @@ function showHelp(){
     <ul><li><strong>Select:</strong> left-click units or use <kbd>1</kbd> for the hero and <kbd>2</kbd> for the workers.</li>
     <li><strong>Command:</strong> right-click ground to move; right-click trees or crystals with workers selected to harvest; right-click enemies with soldiers selected to attack.</li>
     <li><strong>Construct:</strong> select workers and press <kbd>B</kbd> for the full building menu. Dock must stand on the northern shoreline; Fish Trap must stand in water. Upgrade the Town Hall to level 3 to unlock Market Place.</li>
-    <li><strong>Recruit:</strong> select a military building to queue troops (maximum 5 per building, 40 troops total). Train two Royal Guards to break the rift shield. Build Farms for food. Select all troops with <kbd>3</kbd>.</li>
+    <li><strong>Recruit:</strong> select a military building to queue troops (maximum 5 per building, 40 troops total). On Map 1, destroy the violet source. In later regions, train two Royal Guards to break the shield. Build Farms for food. Select all troops with <kbd>3</kbd>.</li>
     <li><strong>Lead:</strong> select the Warden and press <kbd>Q</kbd> for Rally Cry. Use <kbd>W A S D</kbd> to pan, mouse wheel to zoom, <kbd>Space</kbd> to refocus, <kbd>P</kbd> to pause.</li></ul>
     <p>On touch devices, select a unit and use the action bar's <strong>Move</strong>, <strong>Attack</strong> or <strong>Harvest</strong> buttons, then tap the destination.</p>`,
     [{label:'UNDERSTOOD',run:closeModal}]);
 }
+const checkpointKey='arise.campaign.checkpoint.v1';
+function snapshot(){
+  const units=[...entities.values()].map(e=>{
+    const {root,visual,selectionRing,moveTarget,...state}=e;
+    return {state,position:root.position.asArray(),rotation:root.rotation.y,scale:root.scaling.asArray(),move:moveTarget?.asArray()};
+  });
+  return {version:1,regionId:region.id,units,nextId,seed,wood,stone,food,gatheredWood,gatheredStone,guardsTrained,hallLevel,
+    materials,professions,quests,gathered,crafted,builtWalls,activeCraft,research,objectiveBarracks,unitsLost,
+    gameTime,waveClock,economyClock,aiClock,rallyCooldown,rallyActive,discovered,repaired,repairing,repairTime,
+    selectedId,armySelected,cameraTarget:camera.target.asArray(),radius:camera.radius};
+}
+type SavedMission=ReturnType<typeof snapshot>;
+function saveCheckpoint(){
+  try{localStorage.setItem(checkpointKey,JSON.stringify(snapshot()));closeModal();feedback('Checkpoint saved on this device.');}
+  catch{feedback('Could not save in this browser. Your mission is still open.');}
+}
+function restoreUnit(unit:SavedMission['units'][number]){
+  const {kind}=unit.state,[x,,z]=unit.position;
+  const spawn=()=>{
+    if(isBuildingKind(kind))return createStructure(kind,x,z);
+    if(isTroopKind(kind))return createTroop(kind,x,z);
+    if(kind==='wood')return createWood(x,z);
+    if(kind==='stone')return createStone(x,z);
+    if(isResourceKind(kind))return createRawResource(kind,x,z);
+    switch(kind){
+      case 'hero':return createHero();
+      case 'workers':return createWorkers();
+      case 'enemy':return createEnemy(x,z);
+      case 'rift':return createRift();
+      case 'source':return createSource();
+      case 'vinnie':return createVinnie();
+      case 'base':return baseBuilding();
+    }
+  };
+  restoringId=unit.state.id;
+  try{
+    const entity=spawn();
+    Object.assign(entity,unit.state);
+    entity.root.position.copyFrom(Vector3.FromArray(unit.position));
+    entity.root.rotation.y=unit.rotation;
+    entity.root.scaling.copyFrom(Vector3.FromArray(unit.scale));
+    entity.moveTarget=unit.move?Vector3.FromArray(unit.move):undefined;
+    if(entity.gateOpen)renderStructureModel(entity);
+  }finally{restoringId=undefined;}
+}
+function resumeCheckpoint(){
+  try{
+    const data:SavedMission=JSON.parse(localStorage.getItem(checkpointKey)??'null');
+    if(data?.version!==1||!REGIONS.some(r=>r.id===data.regionId)||!Array.isArray(data.units)||
+      !data.units.some(u=>u.state.kind==='hero')||!data.units.some(u=>u.state.kind==='base')||
+      data.units.some(u=>!Object.hasOwn(displayNames,u.state.kind)||!u.position.every(Number.isFinite)))throw Error();
+    loadRegion(data.regionId,false);
+    for(const e of entities.values())e.root.dispose();
+    entities.clear();
+    data.units.forEach(restoreUnit);
+    ({nextId,seed,wood,stone,food,gatheredWood,gatheredStone,guardsTrained,hallLevel,
+      materials,professions,quests,gathered,crafted,builtWalls,activeCraft,research,objectiveBarracks,unitsLost,
+      gameTime,waveClock,economyClock,aiClock,rallyCooldown,rallyActive,discovered,repaired,repairing,repairTime}=data);
+    bridgeDeck?.setEnabled(repaired);shieldBeam?.setEnabled(Boolean(first('source')));
+    beginCampaign();
+    if(data.armySelected)selectArmy();else selectEntity(alive(data.selectedId)??first('hero'));
+    camera.target.copyFrom(Vector3.FromArray(data.cameraTarget));camera.radius=data.radius;
+    renderHUD();drawMinimap();feedback('Checkpoint restored.');
+  }catch{
+    loadRegion(1,false);
+    feedback('This checkpoint could not be loaded. Start a region to play.');
+  }
+}
+try{
+  if(localStorage.getItem(checkpointKey)){
+    const resume=document.createElement('button');resume.className='secondary-button';resume.textContent='Resume checkpoint';
+    resume.onclick=resumeCheckpoint;$('start-btn').after(resume);
+  }
+}catch{/* A new campaign can still start without browser storage. */}
+
 function togglePause(){
   if(!gameStarted||gameEnded)return;
   if(!paused){
     paused=true;
     openModal('MISSION PAUSED','Your command awaits.',
       '<p>Oppdraget er pauset. Planlegg bygging, rekruttering og neste angrep.</p>',
-      [{label:'RESUME COMMAND',run:closeModal},
+      [{label:'RESUME COMMAND',run:closeModal},{label:'SAVE CHECKPOINT',run:saveCheckpoint},
       {label:'START REGIONEN PÅ NYTT',secondary:true,run:()=>loadRegion(region.id,true)},{label:'REGIONKART',secondary:true,run:showRegions}]);
   }else closeModal();
 }
@@ -975,6 +1117,12 @@ function drawMinimap(){
     const t=i/22,x=-23+t*53,z=-10+24*t+Math.sin(t*8)*2;
     if(i===0)ctx.moveTo(sx(x),sy(z));else ctx.lineTo(sx(x),sy(z));
   }ctx.stroke();
+  if(region.id===1){
+    ctx.fillStyle='#306b77';ctx.fillRect(sx(riverX-3),0,6*w/MAP_W,h);
+    ctx.fillStyle='#bcab85';ctx.fillRect(sx(riverX-4),sy(roadZ+2),8*w/MAP_W,4*h/MAP_D);
+    if(repaired)ctx.fillRect(sx(riverX-4),sy(bridgeZ+2),8*w/MAP_W,4*h/MAP_D);
+    ctx.fillStyle='#ffbe65';ctx.fillRect(sx(camp.x)-2,sy(camp.z)-2,4,4);
+  }
   // Control territories.
   ctx.strokeStyle='#87be9e45';ctx.lineWidth=1.2;
   ctx.beginPath();ctx.arc(sx(basePos.x),sy(basePos.z),34/MAP_W*w,0,Math.PI*2);ctx.stroke();
@@ -984,6 +1132,7 @@ function drawMinimap(){
       case'wood':radius=3;fill='#a6c97c';break;
       case'stone':radius=3.3;fill='#69dae8';break;
       case'enemy':radius=3.4;fill='#ec7a9a';break;
+      case'source':radius=4;fill='#dc94ef';break;
       case'rift':radius=6;fill='#c68aff';break;
       case'base':radius=5;fill='#e2cb89';break;
       case'barracks':case'tower':case'sanctuary':radius=4.4;fill='#e2cb89';break;
@@ -1160,13 +1309,15 @@ function loadRegion(id:number,start:boolean){
  research={arms:false,logistics:false};objectiveBarracks=false;unitsLost=0;selectedId=null;armySelected=false;
  riftPos.set(region.rift[0],0,region.rift[1]);M.earth.diffuseColor=tint(region.terrain);M.leaf.diffuseColor=tint(region.foliage);M.leaf2.diffuseColor=tint(region.foliage).scale(1.15);scene.fogColor=tint(region.fog);scene.clearColor=new Color4(scene.fogColor.r,scene.fogColor.g,scene.fogColor.b,1);
  sky.intensity=region.id===6?.7:1.2;sun.intensity=region.id===6?.6:1.55;
+ discovered=false;repaired=false;repairing=false;repairTime=0;bridgeDeck=undefined;shieldBeam=undefined;
+ for(const node of [...scene.transformNodes])if(node.name==='camp visitor')node.dispose();
  cancelMode();decorateWorld();
  if(region.coastal){const water=MeshBuilder.CreateGround('coastal water',{width:MAP_W,height:12},scene);water.position.set(0,.16,28);water.material=material('water','#407c86','#102a34',.9);water.isPickable=false;
   for(let i=-40;i<=40;i+=8){const foam=box(undefined,i,.2,22,4,.05,.2,M.linen);foam.isPickable=false;}}
  baseBuilding();createHero();createWorkers();createRift();
  for(const [x,z] of region.wood)createWood(x,z);for(const [x,z] of region.aether)createStone(x,z);
- spawnNewResources();if(region.id===1)createVinnie();
- for(const [x,z] of region.enemies){const enemy=createEnemy(x,z);enemy.maxHp=enemy.hp=85+(region.id-1)*7;}
+ spawnNewResources();if(region.id===1){createVinnie();createCrossings();}
+ for(const [x,z] of region.enemies){const enemy=createEnemy(riverWater(x,z)?riverX+4:x,z);enemy.maxHp=enemy.hp=85+(region.id-1)*7;}
  $('modal').classList.add('hidden');$('terrain-tooltip').classList.add('hidden');$('toast-container').replaceChildren();
  document.querySelector('.level-name')!.textContent=`${String(region.id).padStart(2,'0')} · ${region.name}`;
  document.querySelector('.right-panel h3')!.textContent=region.name;
@@ -1322,3 +1473,4 @@ engine.runRenderLoop(()=>{
   scene.render();
 });
 window.addEventListener('resize',()=>engine.resize());
+
